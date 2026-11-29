@@ -24,6 +24,12 @@ the board logs everything whether or not anyone is listening.
 3. **Result.** Each event is shown, appended to `live_events.jsonl` in the
    session folder, and exported with the session. A landed call plays a rising
    chime and a not-landed call a lower falling tone.
+4. **Review.** Each event can be confirmed or corrected in the app (landed,
+   not landed, not a trick). Every review is appended to `live_labels.jsonl`
+   with the event's board time (`eventDeviceUS`, the join key to
+   `live_events.jsonl`), the model's call and score, the chosen `label`, and
+   when it was made. The newest line for an event wins. Nothing in `learning/`
+   reads this file yet.
 
 The reply body is `LIV1`, the actual start offset (uint32), the recording's
 current end offset (uint32), then up to 8192 bytes. Offsets are positions in
