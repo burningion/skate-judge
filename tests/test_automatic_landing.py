@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 from learning import automatic_landing as auto
-from learning import attempts, landing
+from learning import attempts, landing, streaming_landing
 
 
 def samples():
@@ -118,6 +118,38 @@ class AutomaticTests(unittest.TestCase):
             self.assertNotIn("s0/make", report["provenance"]["training_example_ids"])
             self.assertEqual(report["subsets"]["heldout_tricks"]["0"]["attempts"], 1)
             self.assertEqual(original, {p.name: landing.sha256(p) for p in dataset.iterdir()})
+            # A field check may only score new files, even under a different session name.
+            heldout = root / "heldout"
+            heldout.mkdir()
+            directory = root / "sessions" / "later"
+            directory.mkdir()
+            for name in ("metadata.json", "video_sync.jsonl", "samples.csv"):
+                (directory / name).write_bytes((root / "sessions" / "s0" / name).read_bytes())
+            (heldout / "samples.csv").write_text((dataset / "samples.csv").read_text())
+            (heldout / "manifest.jsonl").write_text("".join(json.dumps(r) + "\n" for r in labels("later")))
+
+            def save_report():
+                hashes = {p.name: landing.sha256(p) for p in directory.iterdir()}
+                (heldout / "report.json").write_text(json.dumps(dict(sessions_root=str(directory.parent),
+                    sessions=[dict(session_id="later", source_sha256=hashes)], eligible_attempts=2, background=2)))
+
+            save_report()
+            with self.assertRaisesRegex(ValueError, "training overlap"):
+                streaming_landing.check_new_recordings(output / "model.json", heldout)
+            later = samples()
+            later[:, 0] *= 1.01
+            later[:, 4] *= .85
+            with (directory / "samples.csv").open("w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(landing.CHANNELS)
+                writer.writerows(later)
+            save_report()
+            check = streaming_landing.check_new_recordings(output / "model.json", heldout)
+            reference = streaming_landing.scan_file(output / "model.json", directory / "samples.csv")
+            actual = check["recordings"]["later"]["events"]
+            self.assertEqual([(e["time_s"], e["prediction"]) for e in actual],
+                             [(e["time_s"], e["prediction"]) for e in reference["events"]])
+            self.assertEqual(check["summary"]["subsets"]["kickflip"]["attempts"], 2)
             for path in (dataset / "manifest.jsonl", dataset / "report.json"):
                 path.unlink()  # Inference cannot consult labels/alignment.
             result = auto.scan_file(output / "model.json", root / "sessions" / "s0" / "samples.csv")

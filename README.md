@@ -18,6 +18,8 @@ channels, separable convolutions, int8 export, and device benchmarks. Its
 accuracy remains limited. The iPhone app has experimental
 [live detection](docs/live-detection.md): a sound on tricks it calls landed,
 and a video edit of every detected attempt.
+For the latest paired detector comparison and the collection protocol for the
+next six outings, see [field validation for live trick detection](docs/live-model-methodology.md).
 A board-mounted IMU measures the board's motion, which does not always reveal
 whether the rider stayed on.
 Start with [your first dataset recording](docs/first-recording.md). The
@@ -302,6 +304,10 @@ quality flags.
 See [dataset collection and export](docs/dataset.md) for exclusions, file formats,
 and how to plan the first 100 attempts. Sessions and exports are local and
 excluded from Git; back up the original session directories separately.
+
+Use the [clip library](docs/dataset.md#search-and-play-clips-in-a-browser) to
+search a LanceDB snapshot, compare board motion and play padded video from
+local disk or the private R2 release.
 
 ## Detect trick attempts
 

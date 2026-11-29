@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Clip library · Skate Judge</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/library.css">
+  <script type="module" src="/library.js"></script>
+</head>
+<body>
+  <header class="masthead"><div class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Skate Judge</div>
+    <div class="source"><span class="light"></span>LanceDB<span class="source-place" id="source"></span></div>
+  </div></header>
+  <main>
+    <div class="page-title">
+      <h1>Clip library<span aria-hidden="true">.</span></h1>
+      <label class="snapshot">Snapshot<select id="snapshot" disabled><option>Loading…</option></select></label>
+    </div>
+    <div class="workspace">
+      <section class="inspector" aria-label="Selected clip">
+        <div class="screen">
+          <video id="player" controls playsinline preload="auto" aria-label="Selected skate clip" hidden></video>
+          <p id="player-state" class="screen-state" role="status">Opening library…</p>
+          <button type="button" id="retry-video" class="retry-video" hidden>Retry playback</button>
+        </div>
+        <div class="clip-card" id="clip-card" hidden>
+          <div class="clip-heading"><h2 id="clip-title"></h2><span id="clip-outcome"></span></div>
+          <p class="clip-location" id="clip-location"></p>
+          <p id="clip-note" class="note" hidden></p>
+          <div class="actions">
+            <button type="button" id="similar" class="action primary"><span class="motion-icon" aria-hidden="true">∿</span>Find similar motion</button>
+            <button type="button" id="jump" class="action" disabled>Jump to label</button>
+            <label class="speed">Speed<select id="speed" aria-label="Playback speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option></select></label>
+          </div>
+          <section class="signal" id="signal" aria-labelledby="imu-title" hidden>
+            <div class="signal-head"><h3 id="imu-title">IMU samples</h3><span id="samples"></span></div>
+            <div id="imu-data">
+              <div class="axis-key" aria-label="Axis colors"><span>X</span><span>Y</span><span>Z</span></div>
+              <figure class="imu-plot">
+                <figcaption>Accelerometer <span>m/s²</span><small id="peak"></small></figcaption>
+                <div class="plot-row"><div class="scale" id="accel-scale"></div><div class="traces">
+                  <canvas id="trace" role="img" aria-label="Recorded X, Y and Z acceleration across the labeled window"></canvas>
+                  <i class="playhead" hidden aria-hidden="true"></i>
+                </div></div>
+              </figure>
+              <figure class="imu-plot">
+                <figcaption>Gyroscope <span>rad/s</span></figcaption>
+                <div class="plot-row"><div class="scale" id="gyro-scale"></div><div class="traces">
+                  <canvas id="gyro-trace" role="img" aria-label="Recorded X, Y and Z angular velocity across the labeled window"></canvas>
+                  <i class="playhead" hidden aria-hidden="true"></i>
+                </div></div>
+              </figure>
+              <div class="signal-foot"><span>0 s</span><span>Time from label start</span><span id="window"></span></div>
+              <details class="raw-samples" open>
+                <summary>Raw sample values</summary>
+                <div class="sample-scroll" tabindex="0" aria-label="Scrollable IMU samples">
+                  <table aria-label="Raw IMU samples">
+                    <thead><tr><th colspan="2" scope="colgroup">Time (s)</th><th colspan="3" scope="colgroup">Accelerometer (m/s²)</th><th colspan="3" scope="colgroup">Gyroscope (rad/s)</th></tr>
+                    <tr><th scope="col">From label</th><th scope="col">Sensor clock</th><th scope="col">ax</th><th scope="col">ay</th><th scope="col">az</th><th scope="col">gx</th><th scope="col">gy</th><th scope="col">gz</th></tr></thead>
+                    <tbody id="sample-rows"></tbody>
+                  </table>
+                </div>
+                <div class="pager sample-pager"><span id="sample-range" role="status"></span><div>
+                  <button type="button" id="sample-prev" aria-label="Previous samples">←</button>
+                  <button type="button" id="sample-next" aria-label="Next samples">→</button>
+                </div></div>
+                <button type="button" class="action" id="sample-csv">Download all samples (CSV)</button>
+              </details>
+            </div>
+          </section>
+        </div>
+      </section>
+      <section class="browser" aria-label="Clip search">
+        <form id="search">
+          <label class="search-box"><span class="magnify" aria-hidden="true"></span>
+            <input id="query" type="search" aria-label="Search labels and notes" placeholder="Search labels and notes…" autocomplete="off" maxlength="256">
+          </label>
+          <div class="filters">
+            <label>Session<select id="session_id"><option value="">All sessions</option></select></label>
+            <label>Outcome<select id="outcome"><option value="">All outcomes</option></select></label>
+            <label>Trick<select id="trick"><option value="">All tricks</option></select></label>
+          </div>
+          <div id="mode" hidden><span id="mode-label"></span><button type="button" id="clear-similar" aria-label="Clear similar motion search">×</button></div>
+        </form>
+        <div class="result-panel">
+          <div class="results-title"><h2>Results</h2><span id="count" role="status">Loading…</span></div>
+          <p id="list-message" class="list-message" role="status" hidden></p>
+          <div id="results" class="results"></div>
+          <div class="pager" id="pager" hidden><span id="page-label"></span><div>
+            <button type="button" id="prev" aria-label="Previous page">←</button>
+            <button type="button" id="next" aria-label="Next page">→</button>
+          </div></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

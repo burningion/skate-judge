@@ -7,6 +7,11 @@ This is a first version built on the existing
 experimental: on held-out recordings from one rider and board it misses about
 four in ten landed kickflips and calls about one in six missed kickflips landed.
 
+Grouping recordings from the same outing together raised the baseline from 12
+to 25 false alerts over 5.27 evaluable background minutes. The field validation
+guide gives the paired training experiment, a frozen-model check on a later
+recording, and a collection protocol for the next outings. [Field validation for live trick detection](live-model-methodology.md)
+
 Raw recording and LED sync are unchanged. Detection reads a copy of the data;
 the board logs everything whether or not anyone is listening.
 
@@ -120,12 +125,12 @@ recordings and scores each held-out recording (`.build/learning-curve-v1.json`):
 | 8 | 119 (44) | 97% | 4.5 | 76% | 69% |
 | 10 | 149 (56) | 97% | 3.0 | 77% | 71% |
 
-Finding attempts is saturated; its weakness is false events, and only 5.3
-minutes of background have been reviewed. Landing accuracy is still rising by
-roughly 8–10 points per doubling. Extrapolating that trend, which may flatten,
-puts about 85% across tricks near 400–500 attempts and about 85% on kickflips
-past 1,000. Balance matters more than volume: there are 21 landed kickflips
-against 91 missed, and every ollie is a make. All of it is one rider and board.
+These curves use offline event suppression and recording holdouts. Attempt
+recall varies little over the tested sizes. The landing curve improves over
+that range with CNN inputs supplied by the full cross-fitted detectors. The
+number of independent outings needed for a given live accuracy is still open.
+The snapshot contains 21 landed kickflips against 91 missed, and all 19 ollies
+are makes. Its 13.52 reviewed background minutes yield 5.27 evaluable minutes.
 
 ## What has and has not been checked
 

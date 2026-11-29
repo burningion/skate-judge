@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ATTEMPT_MODEL = ROOT / "ios/SkateJudgeCore/Sources/SkateJudgeCore/Resources/live_model.json"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from viz.http_media import byte_range, serve_file
 from capture.session import append_json, build_label, file_lock, read_jsonl, video_mapping_details
 from capture.clock_alignment import clock_mapping
 from capture.motion_events import board_motion_context
@@ -471,24 +472,6 @@ def validate_review(value, duration):
     return dict(intervals=value["intervals"], settings=settings)
 
 
-def byte_range(header, size):
-    if not header:
-        return 0, size - 1, False
-    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header)
-    if not match or not any(match.groups()):
-        raise ValueError("Invalid byte range")
-    first, last = match.groups()
-    if first:
-        start, end = int(first), min(int(last), size - 1) if last else size - 1
-    else:
-        if int(last) <= 0:
-            raise ValueError("Invalid suffix range")
-        start, end = max(0, size - int(last)), size - 1
-    if start > end or start >= size:
-        raise ValueError("Range outside media")
-    return start, end, True
-
-
 def make_server(directory, media, data, port):
     data["api_version"] = API_VERSION
     review_path = directory / "review.json"
@@ -668,38 +651,7 @@ def make_server(directory, media, data, port):
                 self.send_error(404)
                 return
             path, content_type = assets[self.path]
-            size = path.stat().st_size
-            try:
-                start, end, partial = byte_range(self.headers.get("Range"), size)
-            except ValueError:
-                self.send_response(416)
-                self.send_header("Content-Range", f"bytes */{size}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            self.send_response(206 if partial else 200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(end - start + 1))
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            if partial:
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-            self.end_headers()
-            if self.command == "HEAD":
-                return
-            try:
-                with path.open("rb") as stream:
-                    stream.seek(start)
-                    remaining = end - start + 1
-                    while remaining:
-                        chunk = stream.read(min(remaining, 256 * 1024))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # Scrubbing cancels previous range requests.
+            serve_file(self, path, content_type)
 
         def do_POST(self):
             if not self.allowed():

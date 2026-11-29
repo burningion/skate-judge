@@ -8,6 +8,7 @@ imu_viz_*.png
 .DS_Store
 sessions/
 datasets/
+.r2.local.json
 .build/
 ios/**/.swiftpm/
 ios/**/xcuserdata/

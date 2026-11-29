@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 from datetime import datetime, timezone
 import hashlib
@@ -215,10 +215,20 @@ def collect(root, pattern="a7s-*", *, labeled_only=False, allow_sample_gaps=()):
         sessions.append(info)
         labels.extend(rows)
         windows.update(data)
-    counts = Counter((r["label"].get("trick", ""), r["label"]["outcome"])
-                     for r in labels if r["outcome_training"])
-    activities = Counter(r["label"].get("activity") or "unspecified" for r in labels
-                         if r["outcome_training"] and r["label"]["outcome"] == "background")
+    counts, activities = Counter(), Counter()
+    recordings = defaultdict(set)
+    background_seconds = defaultdict(Counter)
+    for row in labels:
+        if not row["outcome_training"]:
+            continue
+        label, session = row["label"], row["session_id"]
+        key = (label.get("trick", ""), label["outcome"])
+        counts[key] += 1
+        recordings[key].add(session)
+        if label["outcome"] == "background":
+            activity = label.get("activity") or "unspecified"
+            activities[activity] += 1
+            background_seconds[activity][session] += label["end_s"] - label["start_s"]
     report = dict(schema=1, created_utc=datetime.now(timezone.utc).isoformat(),
                   board_motion_schema=1,
                   sessions_root=str(root.resolve()), pattern=pattern, sessions=sessions,
@@ -230,7 +240,8 @@ def collect(root, pattern="a7s-*", *, labeled_only=False, allow_sample_gaps=()):
                   unknown=sum(s["unknown"] for s in sessions),
                   excluded=sum(s["excluded"] for s in sessions),
                   background_activities=dict(sorted(activities.items())),
-                  counts=[dict(trick=trick, outcome=outcome, count=count)
+                  reviewed_background_seconds_by_session=dict(background_seconds),
+                  counts=[dict(trick=trick, outcome=outcome, count=count, sessions=sorted(recordings[trick, outcome]))
                           for (trick, outcome), count in sorted(counts.items())])
     return report, labels, windows
 
@@ -250,9 +261,12 @@ def print_report(report):
     print(f"\n{report['eligible_attempts']} eligible labeled attempts; {report['background']} background ranges; "
           f"{report['unknown']} unknown outcomes; {report['excluded']} excluded labels.")
     for row in report["counts"]:
-        print(f"  {row['trick'] or '(background / unnamed)'} / {row['outcome']}: {row['count']}")
+        spread = f" across {len(row['sessions'])} recording(s)" if "sessions" in row else ""
+        print(f"  {row['trick'] or '(background / unnamed)'} / {row['outcome']}: {row['count']}{spread}")
     for activity, count in report.get("background_activities", {}).items():
-        print(f"  Background activity / {activity}: {count}")
+        seconds = report.get("reviewed_background_seconds_by_session", {}).get(activity, {})
+        coverage = f", {sum(seconds.values()) / 60:.2f} reviewed min across {len(seconds)} recording(s)" if seconds else ""
+        print(f"  Background activity / {activity}: {count} range(s){coverage}")
     event_sessions = [s for s in report["sessions"] if s.get("board_motion", {}).get("availability") == "recorded"]
     print(f"  Board events: {sum(s['board_motion']['observed_packets'] for s in event_sessions)} observed packets "
           f"across {len(event_sessions)} session(s) with complete event recording.")

@@ -184,6 +184,9 @@ class DatasetTests(unittest.TestCase):
                        video_start_s=11, video_end_s=11.5)])
         report, labels, windows = collect(self.sessions)
         self.assertEqual(report["background_activities"], {"rolling": 1, "unspecified": 1})
+        self.assertEqual(report["reviewed_background_seconds_by_session"],
+                         {"rolling": {"a7s-001": .5}, "unspecified": {"a7s-001": .5}})
+        self.assertEqual(report["counts"][0]["sessions"], ["a7s-001"])
         self.assertEqual(report["eligible_attempts"], 0)
         output = self.root / "typed-background"
         build(output, report, labels, windows)

@@ -137,6 +137,9 @@ class AttemptTests(unittest.TestCase):
         sources = clip["sources"][clip["target"] >= 0]
         self.assertAlmostEqual(weights[y == 0].sum(), weights[y == 1].sum())
         self.assertAlmostEqual(weights[sources == "test/bg1"].sum(), weights[sources == "test/bg2"].sum())
+        _, _, weighted = detector.training_arrays([clip], {"test/bg2"})
+        self.assertAlmostEqual(weighted[y == 0].sum(), weighted[y == 1].sum())
+        self.assertAlmostEqual(weighted[sources == "test/bg2"].sum(), 2 * weighted[sources == "test/bg1"].sum())
         clip["target"][clip["target"] == 0] = -1
         with self.assertRaisesRegex(ValueError, "attempts and background"):
             detector.training_arrays([clip])
