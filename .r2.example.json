@@ -1,0 +1,6 @@
+{
+  "endpoint": "https://YOUR_ACCOUNT_ID.r2.cloudflarestorage.com",
+  "bucket": "YOUR_BUCKET",
+  "prefix": "skate-judge",
+  "profile": "skate-judge-r2"
+}
