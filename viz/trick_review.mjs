@@ -47,11 +47,19 @@ export function boardEventTimeline(context, mapping, origin, duration) {
 
 export function attemptEventTimeline(context, mapping, origin, duration) {
   if (context?.availability !== "ready" || !Number.isFinite(context.threshold)) return [];
+  const time = t => (t - mapping.offset_s) / mapping.scale - origin;
   return boardEventTimeline({events: context.events.filter(row =>
     Number.isFinite(row.score) && row.score >= context.threshold).map(row => ({
       event_id: `attempt-${context.model_sha256}-${row.time_s}`, potential_attempt: true,
       earliest_s: row.window_start_s, observed_s: row.time_s, latest_s: row.window_end_s,
       score: row.score,
+      ...(Number.isFinite(row.estimated_pop_s) ? {estimated_pop_s: time(row.estimated_pop_s)} : {}),
+      ...(Number.isFinite(row.estimated_contact_s) ? {estimated_contact_s: time(row.estimated_contact_s)} : {}),
+      ...(Number.isFinite(row.contact_peak_g) ? {contact_peak_g: row.contact_peak_g} : {}),
+      ...(row.prediction ? {prediction: row.prediction} : {}),
+      ...(Number.isFinite(row.landed_score) ? {landed_score: row.landed_score} : {}),
+      ...(row.trick_prediction ? {trick_prediction: row.trick_prediction} : {}),
+      ...(Number.isFinite(row.trick_confidence) ? {trick_confidence: row.trick_confidence} : {}),
     }))}, mapping, origin, duration);
 }
 
@@ -114,16 +122,116 @@ export function screenAttemptCandidates(pairs, attempts, threshold = .5) {
     if (attempts.unavailable_reason) return {...pair, attempt_filter: "unchecked",
       filter_reason: `${attempts.unavailable_reason} Kept for review.`};
     const nearby = attempts.events.filter(event => pair.start_s < event.latest_s && pair.end_s > event.earliest_s);
-    const score = nearby.length ? Math.max(...nearby.map(event => event.score)) : null;
-    if (score !== null && score >= threshold) return {...pair, attempt_filter: "supported", attempt_score: score,
+    const best = nearby.length ? [...nearby].sort((a, b) => b.score - a.score)[0] : null;
+    const score = best ? best.score : null;
+    const hints = best ? {
+      ...(best.prediction ? {model_prediction: best.prediction} : {}),
+      ...(Number.isFinite(best.landed_score) ? {model_landed_score: best.landed_score} : {}),
+      ...(best.trick_prediction ? {model_trick: best.trick_prediction} : {}),
+      ...(Number.isFinite(best.trick_confidence) ? {model_trick_confidence: best.trick_confidence} : {}),
+    } : {};
+    if (score !== null && score >= threshold) return {...pair, ...hints, attempt_filter: "supported", attempt_score: score,
       filter_reason: `Overlaps a learned attempt window (score ${score.toFixed(2)}). Check the action in the video.`};
     if (!attempts.scored_ranges.some(([start, end]) => pair.start_s >= start && pair.end_s <= end)) {
-      return {...pair, attempt_filter: "unchecked", attempt_score: score,
+      return {...pair, ...hints, attempt_filter: "unchecked", attempt_score: score,
         filter_reason: "Model coverage is incomplete around this suggestion; kept for review."};
     }
-    return {...pair, attempt_filter: "suppressed", attempt_score: score,
+    return {...pair, ...hints, attempt_filter: "suppressed", attempt_score: score,
       filter_reason: `No overlapping model detection at or above ${threshold.toFixed(2)}. Hidden unless Show filtered suggestions is enabled.`};
   });
+}
+
+export function proposeModelCandidates(attempts, threshold = .5, duration = Infinity) {
+  const events = [...(attempts?.events || [])].sort((a, b) => a.observed_s - b.observed_s);
+  const rows = [];
+  for (const event of events) {
+    const rawStart = Number.isFinite(event.estimated_pop_s) ? event.estimated_pop_s : event.observed_s - .25;
+    const start_s = Math.max(0, Math.min(duration, rawStart));
+    const rawEnd = Number.isFinite(event.estimated_contact_s) && event.estimated_contact_s > start_s + .02
+      ? event.estimated_contact_s : Math.max(start_s + .15, event.observed_s + .15);
+    const end_s = Math.max(start_s + .02, Math.min(duration, rawEnd));
+    if (!(start_s < end_s && end_s <= duration)) continue;
+    const supported = event.score >= threshold;
+    const hintParts = [];
+    if (event.trick_prediction) {
+      hintParts.push(`${event.trick_prediction}${Number.isFinite(event.trick_confidence) ? ` ${(100 * event.trick_confidence).toFixed(0)}%` : ""}`);
+    }
+    if (event.prediction && event.prediction !== "unknown") {
+      hintParts.push(`${event.prediction}${Number.isFinite(event.landed_score) ? ` (${event.landed_score.toFixed(2)})` : ""}`);
+    }
+    rows.push({
+      id: `model-${start_s.toFixed(4)}-${end_s.toFixed(4)}`,
+      start_s, end_s, score: event.score, attempt_score: event.score,
+      sources: ["model"], status: "suggested", note: "",
+      attempt_filter: supported ? "supported" : "suppressed",
+      ...(event.prediction ? {model_prediction: event.prediction} : {}),
+      ...(Number.isFinite(event.landed_score) ? {model_landed_score: event.landed_score} : {}),
+      ...(event.trick_prediction ? {model_trick: event.trick_prediction} : {}),
+      ...(Number.isFinite(event.trick_confidence) ? {model_trick_confidence: event.trick_confidence} : {}),
+      filter_reason: supported
+        ? `Live model v2 candidate (score ${event.score.toFixed(2)}${hintParts.length ? ` · hint: ${hintParts.join(", ")}` : ""}). Check the video before labeling.`
+        : `Model score ${event.score.toFixed(2)} is below ${threshold.toFixed(2)}. Hidden unless Show filtered suggestions is enabled.`,
+    });
+  }
+  return rows;
+}
+
+export function formatModelHint(row) {
+  if (!row) return "";
+  const parts = [];
+  if (row.model_trick || row.trick_prediction) {
+    const trk = row.model_trick || row.trick_prediction;
+    const conf = row.model_trick_confidence ?? row.trick_confidence;
+    parts.push(Number.isFinite(conf) ? `${trk} ${(100 * conf).toFixed(0)}%` : trk);
+  }
+  const pred = row.model_prediction || row.prediction;
+  const ls = row.model_landed_score ?? row.landed_score;
+  if (pred && pred !== "unknown") {
+    parts.push(Number.isFinite(ls) ? `${pred} (${ls.toFixed(2)})` : pred);
+  }
+  return parts.join(" · ");
+}
+
+export function matchModelHint(row, modelEvents = []) {
+  if (row?.model_prediction && row.model_prediction !== "unknown") {
+    return {
+      prediction: row.model_prediction,
+      landed_score: row.model_landed_score,
+      trick_prediction: row.model_trick,
+      trick_confidence: row.model_trick_confidence,
+      score: row.attempt_score,
+    };
+  }
+  if (!row || !modelEvents.length) return null;
+  const lo = row.label_start_s ?? row.start_s, hi = row.label_end_s ?? row.end_s;
+  const overlapping = modelEvents.filter(ev => {
+    const t = Number.isFinite(ev.estimated_contact_s) ? ev.estimated_contact_s : ev.observed_s;
+    return t >= lo - .25 && t <= hi + .25;
+  });
+  if (!overlapping.length) return null;
+  return [...overlapping].sort((a, b) => b.score - a.score)[0];
+}
+
+export function isModelDisagreement(row, modelEvents = []) {
+  if (!row?.label_id || !["make", "bail", "fall"].includes(row.outcome)) return false;
+  const hint = matchModelHint(row, modelEvents);
+  if (!hint || !["landed", "not_landed"].includes(hint.prediction)) return false;
+  const expected = row.outcome === "make" ? "landed" : "not_landed";
+  return hint.prediction !== expected;
+}
+
+export function fillBackgroundGapEnd(start, duration, coverage, reviewed = [], modelEvents = []) {
+  const hi = Math.min(duration, coverage ? Math.floor(coverage[1] * 1000) / 1000 : duration);
+  const stops = [hi];
+  for (const row of reviewed) {
+    if (row.label_id && row.label_start_s > start + 1e-4) stops.push(row.label_start_s);
+  }
+  for (const ev of modelEvents) {
+    const edge = (Number.isFinite(ev.estimated_pop_s) ? ev.estimated_pop_s : ev.observed_s - .25) - .8;
+    if (edge > start + .2) stops.push(edge);
+  }
+  const end = Math.floor(Math.min(...stops) * 1000) / 1000;
+  return end > start + .05 && end <= duration ? end : null;
 }
 
 function consolidateAttemptCandidates(pairs, attempts, threshold, gap = 1) {
@@ -197,6 +305,15 @@ export function screenAudioCandidates(pairs, motion, threshold = .4) {
 
 export function proposeCandidates(audio, motion, opts, attempts = {unavailable_reason: "Attempt model is unavailable."}) {
   const audioPairs = proposePairs(audio.onsets, audio.strength, audio.step_s, opts);
+  if (opts.candidate_mode === "model_attempts") {
+    if (attempts.unavailable_reason) {
+      return audioPairs.map(pair => ({...pair, attempt_filter: "unchecked",
+        filter_reason: `${attempts.unavailable_reason} Falling back to audio candidates.`}));
+    }
+    const threshold = opts.attempt_threshold ?? .5;
+    return proposeModelCandidates(attempts, threshold, opts.duration ?? Infinity)
+      .filter(pair => opts.show_filtered || pair.attempt_filter !== "suppressed");
+  }
   if (opts.candidate_mode === "audio_attempts") {
     const threshold = opts.attempt_threshold ?? .5;
     return consolidateAttemptCandidates(screenAttemptCandidates(audioPairs, attempts, threshold), attempts, threshold)
@@ -355,7 +472,10 @@ export async function init() {
   let lastTrick = [...reviewed].reverse().find(row => row.trick)?.trick || "";
   let windowStart = 0, audition = null, drag = null, dirty = false, saving = false;
   let motion = {events: [], gaps: []};
+  let attemptEvents = [];
   let boardEvents = [], boardListKey = "", selectedBoardEvent = null;
+  const defaultTricks = ["kickflip", "ollie", "backside 180", "pop shuvit", "front shuv", "heelflip", "360 flip", "fs 180"];
+  const trickFamilyDefault = {ollie: "ollie", flip: "kickflip", shuv_180: "pop shuvit", "360_trick": "360 flip"};
   const colors = {start: "#c9f887", end: "#ffb08a", onset: "#bdacff", ink: "#9ebbb0", faint: "#344942"};
   const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
   const format = value => `${Math.floor(value / 60)}:${(value % 60).toFixed(3).padStart(6, "0")}`;
@@ -386,13 +506,61 @@ export async function init() {
   const backgroundName = row => row.activity ? `background · ${row.activity}` : "background · unspecified";
   const evidence = row => (row.sources || []).join(" + ");
   const savedDescription = row => `${isBackground(row) ? backgroundName(row) : `${row.trick || "trick"} · ${row.outcome}`} (${format(row.label_start_s)}–${format(row.label_end_s)})`;
+  function renderTrickChips(pair, preview) {
+    const container = $("trick-chips");
+    container.replaceChildren();
+    if (preview || !pair || isBackground(pair)) { container.hidden = true; return; }
+    container.hidden = false;
+    const counts = new Map();
+    for (const row of reviewed) {
+      if (row.label_id && row.trick && row.outcome !== "background") {
+        counts.set(row.trick, (counts.get(row.trick) || 0) + 1);
+      }
+    }
+    const recent = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+    const chips = [...new Set([...recent, ...defaultTricks])].slice(0, 8);
+    const current = ($("trick").value || "").trim().toLowerCase();
+    for (const name of chips) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = name;
+      btn.disabled = saving;
+      btn.setAttribute("aria-pressed", String(current === name.toLowerCase()));
+      btn.onclick = () => {
+        const active = selection(); if (!active || saving || isBackground(active)) return;
+        $("trick").value = name;
+        active.trick = name; active.edited = true; changed();
+        renderTrickChips(active, null); list(); draw();
+      };
+      container.append(btn);
+    }
+  }
+  function updateSessionSummary() {
+    const labeled = reviewed.filter(row => row.label_id && !row.label_stale);
+    const summary = $("session-summary");
+    if (!labeled.length) { summary.hidden = true; summary.textContent = ""; return; }
+    const makes = labeled.filter(row => row.outcome === "make").length;
+    const misses = labeled.filter(row => row.outcome === "bail" || row.outcome === "fall").length;
+    const bg = labeled.filter(row => row.outcome === "background");
+    const bgMin = bg.reduce((s, r) => s + Math.max(0, (r.label_end_s ?? r.end_s) - (r.label_start_s ?? r.start_s)), 0) / 60;
+    const disagreed = labeled.filter(row => isModelDisagreement(row, attemptEvents)).length;
+    const parts = [];
+    if (makes || misses) parts.push(`${makes} make · ${misses} bail/fall`);
+    if (bg.length) parts.push(`${bg.length} bg (${bgMin.toFixed(1)}m)`);
+    if (disagreed) parts.push(`${disagreed} model disagreement${disagreed === 1 ? "" : "s"}`);
+    summary.hidden = !parts.length;
+    summary.textContent = parts.join(" · ");
+  }
   function setEditor() {
     const pair = selection();
     const preview = eventWindow(selectedBoardEvent);
-    for (const id of ["start", "end", "mark-start", "mark-end", "audition", "save", "background", "reject", "note", "trick", "outcome", "activity", "label-start", "label-end", "label-mark-start", "label-mark-end"]) $(id).disabled = !pair || saving;
-    for (const id of ["previous", "next", "new", "new-background", "open-overlap", "threshold", "min-gap", "max-gap", "candidate-mode", "motion-threshold", "filter-threshold", "attempt-threshold", "show-filtered", "offset", "scale", "pending-only", "save-sync"]) $(id).disabled = saving;
+    for (const id of ["start", "end", "mark-start", "mark-end", "audition", "replay", "save", "background", "reject", "note", "trick", "outcome", "activity", "label-start", "label-end", "label-mark-start", "label-mark-end"]) $(id).disabled = !pair || saving;
+    for (const id of ["previous", "next", "new", "new-background", "fill-gap", "open-overlap", "threshold", "min-gap", "max-gap", "candidate-mode", "motion-threshold", "filter-threshold", "attempt-threshold", "show-filtered", "offset", "scale", "pending-only", "disagreements-only", "save-sync", "half-speed"]) $(id).disabled = saving;
     $("sync-id").disabled = $("save-sync").disabled = saving || Boolean(syncUnavailable);
     $("audition").disabled = saving || (!pair && !preview);
+    $("replay").disabled = saving || (!pair && !preview);
+    $("fill-gap").hidden = !pair || !isBackground(pair) || Boolean(preview);
+    $("fill-gap").disabled = saving || !pair || !isBackground(pair) || !labelContext.available;
     $("save").disabled ||= !labelContext.available;
     $("background").disabled ||= !labelContext.available;
     $("reject").disabled ||= Boolean(pair?.label_id);
@@ -411,13 +579,45 @@ export async function init() {
     $("outcome").value = pair?.outcome || "";
     $("activity-field").hidden = !isBackground(pair);
     $("activity").value = pair?.activity || "";
+    const hintBox = $("model-hint"), hintText = $("model-hint-text");
+    const applyBtn = $("apply-model-hint"), promoteBtn = $("label-board-event");
+    const hintSource = preview ? selectedBoardEvent : (!isBackground(pair) ? matchModelHint(pair, attemptEvents) : null);
+    const hintStr = formatModelHint(hintSource);
+    const disagreed = pair ? isModelDisagreement(pair, attemptEvents) : false;
+    if (preview && selectedBoardEvent.potential_attempt) {
+      hintBox.hidden = false;
+      hintBox.className = `model-hint ${hintSource?.prediction === "landed" ? "landed" : hintSource?.prediction === "not_landed" ? "not-landed" : ""}`.trim();
+      hintText.textContent = hintStr ? `Model hint (unverified): ${hintStr}` : `Learned detection (score ${selectedBoardEvent.score.toFixed(2)})`;
+      applyBtn.hidden = true;
+      promoteBtn.hidden = !labelContext.available;
+      promoteBtn.disabled = saving || !labelContext.available;
+    } else if (pair && !isBackground(pair) && hintStr) {
+      hintBox.hidden = false;
+      if (pair.label_id && ["make", "bail", "fall"].includes(pair.outcome) && ["landed", "not_landed"].includes(hintSource.prediction)) {
+        hintBox.className = `model-hint ${disagreed ? "disagreed" : "landed"}`;
+        hintText.textContent = disagreed ? `⚠ Model disagreed · predicted ${hintStr}` : `✓ Model agreed · ${hintStr}`;
+        applyBtn.hidden = true;
+      } else {
+        hintBox.className = `model-hint ${hintSource.prediction === "landed" ? "landed" : hintSource.prediction === "not_landed" ? "not-landed" : ""}`.trim();
+        hintText.textContent = `Model hint (unverified): ${hintStr}`;
+        applyBtn.hidden = Boolean(pair.label_id) || !["landed", "not_landed"].includes(hintSource.prediction);
+        applyBtn.disabled = saving;
+      }
+      promoteBtn.hidden = true;
+    } else {
+      hintBox.hidden = true;
+      hintText.textContent = "";
+      applyBtn.hidden = true;
+      promoteBtn.hidden = true;
+    }
     $("candidate-evidence").textContent = preview ? `${boardEventName(selectedBoardEvent)} · ${format(preview[0])}–${format(preview[1])}.`
       : !isBackground(pair) && pair?.sources?.length
       ? `Suggestion evidence: ${evidence(pair)}. ${pair.filter_reason || "Check the pop and contact in the video."}` : "";
     $("trick").disabled ||= pair?.outcome === "background";
+    renderTrickChips(pair, preview);
     $("label-start").value = preview ? preview[0].toFixed(3) : pair?.label_start_s ?? (window ? window[0].toFixed(3) : "");
     $("label-end").value = preview ? preview[1].toFixed(3) : pair?.label_end_s ?? (window ? window[1].toFixed(3) : "");
-    $("label-availability").textContent = preview ? "To label this event, select a queue suggestion or choose + Missed attempt."
+    $("label-availability").textContent = preview ? "To label this event, click Label this event above or choose + Missed attempt."
       : labelContext.available
       ? window ? `Sensor coverage: ${format(labelContext.coverage[0])}–${format(labelContext.coverage[1])}.`
         : "This window is outside sensor coverage. Adjust the attempt times, or skip this suggestion."
@@ -431,26 +631,37 @@ export async function init() {
       ? `This range overlaps saved ${overlaps.map(savedDescription).join("; ")}. ${recovery}` : "";
     $("window-help").textContent = preview ? "Play previews the selected event window. Any queue draft is kept until you return to it."
       : isBackground(pair)
-      ? "Watch the whole range, set its start / finish with I / O, then Save label. One background range can cover many sounds. Include only time with no trick attempt."
+      ? "Watch the whole range, set its start / finish with I / O (or G to fill to the next event), then Save label. One background range can cover many sounds. Include only time with no trick attempt."
       : "New windows include up to 1 s before pop and 2 s after contact, trimmed at saved labels. Check that the roll-away still fits. Your edited boundaries stay as entered.";
     $("save").disabled ||= overlaps.length > 0;
     $("background").disabled ||= overlaps.length > 0;
   }
-  function visibleRows() { return $("pending-only").checked ? rows.filter(needsReview) : rows; }
+  function visibleRows() {
+    let list = rows;
+    if ($("pending-only").checked) list = list.filter(needsReview);
+    if ($("disagreements-only").checked) list = list.filter(row => isModelDisagreement(row, attemptEvents));
+    return list;
+  }
   function list() {
     const pending = rows.filter(needsReview).length;
     $("count").textContent = `${pending} remaining`;
     $("progress").textContent = `${rows.filter(row => row.status === "labeled" && !row.label_stale).length} labeled · ${rows.filter(row => row.status === "rejected").length} skipped · ${pending} remaining`;
+    updateSessionSummary();
     $("candidates").replaceChildren();
     visibleRows().forEach((row, index) => {
       const button = document.createElement("button");
-      button.className = `candidate ${row.status}`; button.type = "button";
+      const disagreed = isModelDisagreement(row, attemptEvents);
+      const hintClass = disagreed ? "disagreed" : !row.label_id && row.model_prediction === "landed" ? "hint-landed" : !row.label_id && row.model_prediction === "not_landed" ? "hint-not-landed" : "";
+      button.className = `candidate ${row.status}${hintClass ? ` ${hintClass}` : ""}`; button.type = "button";
       button.setAttribute("aria-pressed", String(selected === row.id));
       const label = document.createElement("span"), detail = document.createElement("small");
       const range = row.label_id || isBackground(row) ? windowFor(row) : null;
       label.textContent = `${String(index + 1).padStart(2, "0")} · ${format(range?.[0] ?? row.start_s)} → ${format(range?.[1] ?? row.end_s)}`;
       detail.textContent = row.edited ? "unsaved" : row.label_stale ? "review alignment" : row.outcome === "background" ? backgroundName(row) : row.outcome ? `${row.trick || "trick"} · ${row.outcome}` : row.status === "rejected" ? "skipped" : evidence(row) || "unlabeled";
+      if (disagreed) detail.textContent += " · ⚠ model disagreed";
       if (!row.label_id && row.status !== "rejected") {
+        const hint = formatModelHint(row);
+        if (hint) detail.textContent += ` · ${hint}`;
         if (row.attempt_score != null) detail.textContent += ` · attempt score ${row.attempt_score.toFixed(2)}`;
         if (row.attempt_duplicate_of) detail.textContent += " · grouped alternative";
         else if (row.motion_filter === "suppressed" || row.attempt_filter === "suppressed") detail.textContent += " · filtered";
@@ -460,8 +671,11 @@ export async function init() {
       if (needsReview(row) && overlappingLabels(row, windowFor(row), reviewed).length) detail.textContent += " · overlaps saved";
       button.disabled = saving;
       button.append(label, detail); button.onclick = () => choose(row.id); $("candidates").append(button);
+      if (selected === row.id) button.scrollIntoView?.({block: "nearest"});
     });
-    if (!visibleRows().length) $("candidates").textContent = rows.length ? "Queue complete. Uncheck Show only remaining to revise a saved label." : "No suggestions at these settings. Adjust onset detection or add a missed attempt.";
+    if (!visibleRows().length) $("candidates").textContent = $("disagreements-only").checked
+      ? "No model disagreements among saved labels."
+      : rows.length ? "Queue complete. Uncheck Show only remaining to revise a saved label." : "No suggestions at these settings. Adjust onset detection or add a missed attempt.";
   }
   function stashDraft() {
     const pair = selection();
@@ -471,11 +685,18 @@ export async function init() {
     }
   }
   const drafts = new Map();
-  function choose(id) {
+  function startAudition() {
+    const pair = selection(); if (!pair && !selectedBoardEvent) return;
+    const window = selectedBoardEvent ? eventWindow(selectedBoardEvent) : windowFor(pair);
+    audition = {start: window?.[0] ?? Math.max(0, pair.start_s - 1), end: window?.[1] ?? Math.min(duration, pair.end_s + 2)};
+    seek(audition.start); play();
+  }
+  function choose(id, autoPlay = false) {
     if (saving) return;
     stashDraft(); selected = id; selectedBoardEvent = null; audition = null; video.pause();
     const pair = selection(); if (pair) seek(windowFor(pair)?.[0] ?? Math.max(0, pair.start_s - .7));
     setEditor(); list(); draw();
+    if (autoPlay && pair) startAudition();
   }
   function regenerate() {
     stashDraft();
@@ -485,6 +706,7 @@ export async function init() {
     }
     motion = motionTimeline(data.sensor.motion, alignmentMatches() ? mapping : null, data.source_pts_origin_s, duration);
     const attempts = attemptFilterTimeline(data.sensor.attempts, alignmentMatches() ? mapping : null, data.source_pts_origin_s, duration);
+    attemptEvents = attempts.events || [];
     boardEvents = $("board-event-mode").value === "raw"
       ? boardEventTimeline(data.sensor.board_motion, alignmentMatches() ? mapping : null, data.source_pts_origin_s, duration)
       : $("board-event-mode").value === "jumps"
@@ -499,9 +721,10 @@ export async function init() {
       selectedBoardEvent = refreshed || null;
     }
     boardListKey = null;
-    const modelFilter = opts.candidate_mode === "audio_attempts";
+    const directModel = opts.candidate_mode === "model_attempts";
+    const modelFilter = opts.candidate_mode === "audio_attempts" || directModel;
     const filterKey = modelFilter ? "attempt_filter" : "motion_filter";
-    const allProposals = proposeCandidates(audio, motion, {...opts, show_filtered: true}, attempts);
+    const allProposals = proposeCandidates(audio, motion, {...opts, duration, show_filtered: true}, attempts);
     const suppressed = allProposals.filter(pair => pair[filterKey] === "suppressed").length;
     const duplicates = allProposals.filter(pair => pair.attempt_duplicate_of).length;
     const unchecked = allProposals.filter(pair => pair[filterKey] === "unchecked").length;
@@ -510,13 +733,17 @@ export async function init() {
     $("filter-threshold-field").hidden = modelFilter;
     $("attempt-threshold-field").hidden = !modelFilter;
     $("attempt-threshold-value").textContent = opts.attempt_threshold.toFixed(2);
-    $("filter-help").textContent = modelFilter
+    $("filter-help").textContent = directModel
+      ? "Proposes attempts directly from the live v2 IMU model with causal pop/contact markers and unverified landing/trick hints. Raise the score cutoff to hide weaker detections, or enable Show filtered suggestions to inspect them."
+      : modelFilter
       ? "Keeps audio pairs that overlap a model detection meeting this score, grouping nearby suggestions for the same attempt with up to a 1 s gap. Show filtered suggestions to inspect alternatives. Higher scores can miss real attempts; scores are not confidence percentages. Unscored regions stay visible; hidden suggestions remain unlabeled."
       : "Higher values hide more audio candidates and may hide real attempts. Missing or unreliable IMU coverage keeps a candidate visible. Hidden suggestions remain unlabeled.";
     $("motion-threshold-field").hidden = opts.candidate_mode !== "audio_motion";
     $("filter-threshold-value").textContent = opts.filter_threshold.toFixed(2);
     $("motion-threshold-value").textContent = opts.motion_threshold.toFixed(2);
     $("motion-status").textContent = opts.candidate_mode === "audio" ? "Using audio suggestions only."
+      : directModel ? (attempts.unavailable_reason ? `${attempts.unavailable_reason} Falling back to audio candidates.`
+        : `Using live model v2 candidates: ${proposals.length} shown${suppressed ? ` (${suppressed} below ${opts.attempt_threshold.toFixed(2)} ${opts.show_filtered ? "marked as filtered" : "hidden"})` : ""}. Model predictions are unverified hints; confirm each attempt in the video.`)
       : modelFilter ? (attempts.unavailable_reason ? `${attempts.unavailable_reason} Keeping all audio candidates.`
         : `${suppressed} of ${allProposals.length} audio candidates ${opts.show_filtered ? "marked as filtered" : "hidden by attempt model"}${duplicates ? ` (including ${duplicates} nearby alternatives grouped)` : ""}; ${unchecked} kept without complete model coverage. Minimum score ${opts.attempt_threshold.toFixed(2)}. Saved labels and edits stay visible.`)
       : !alignmentMatches() ? "Match LED flashes to enable motion suggestions. Using audio only."
@@ -822,7 +1049,7 @@ export async function init() {
       if (decision === "label" && clean.trick) lastTrick = clean.trick;
       dirty = drafts.size > 0; regenerate();
       saving = false;
-      if ($("auto-next").checked) choose(nextPending(rows, pair.id));
+      if ($("auto-next").checked) choose(nextPending(rows, pair.id), $("auto-play").checked);
       status(`${decision === "skip" ? "Skipped; no training label saved" : `Saved ${chosenOutcome === "background" ? "not a trick (background)" : chosenOutcome} label`}.${dirty ? " Other edits remain unsaved." : ""}${rows.some(needsReview) ? "" : " Queue complete. Scan the video for missed attempts."}`);
     } catch (error) { status(`Save failed: ${error.message}`, true); }
     finally { saving = false; setEditor(); list(); }
@@ -849,6 +1076,10 @@ export async function init() {
     if (saved.settings[key] != null && (!mapping || !["offset", "scale"].includes(key))) $(id).value = saved.settings[key];
   }
   $("show-filtered").checked = saved.settings?.show_filtered === true;
+  if (!saved.settings?.candidate_mode && data.sensor.attempts?.availability === "ready"
+      && data.sensor.attempts?.pipeline_version === "live-pipeline-v2") {
+    $("candidate-mode").value = "model_attempts";
+  }
   $("board-event-mode").onchange = () => regenerate();
   function alignmentMatches() {
     const opts = settings();
@@ -896,7 +1127,15 @@ export async function init() {
   }
   $("back").onclick = () => step(-1);
   $("forward").onclick = () => step(1);
-  $("speed").onchange = () => { video.playbackRate = Number($("speed").value); };
+  $("speed").onchange = () => {
+    video.playbackRate = Number($("speed").value);
+    $("half-speed").textContent = Number($("speed").value) < 1 ? "1× [H]" : "½× [H]";
+  };
+  $("half-speed").onclick = () => {
+    const nextRate = Number($("speed").value) < 1 ? "1" : "0.5";
+    $("speed").value = nextRate;
+    $("speed").onchange();
+  };
   $("jump-sensitivity").onchange = () => { regenerate(); };
   $("seek").oninput = () => { audition = null; seek(Number($("seek").value)); };
   $("zoom").onchange = () => { center(video.currentTime); draw(); };
@@ -923,9 +1162,10 @@ export async function init() {
   $("note").oninput = () => { const pair = selection(); if (pair) { pair.note = $("note").value; pair.edited = true; changed(); } };
   function next(delta) {
     const visible = visibleRows();
-    if (visible.length) choose(visible[clamp(visible.findIndex(row => row.id === selected) + delta, 0, visible.length - 1)].id);
+    if (visible.length) choose(visible[clamp(visible.findIndex(row => row.id === selected) + delta, 0, visible.length - 1)].id, $("auto-play").checked);
   }
   $("pending-only").onchange = () => { if (!selectedBoardEvent && !visibleRows().some(row => row.id === selected)) choose(visibleRows()[0]?.id || null); list(); };
+  $("disagreements-only").onchange = () => { if (!selectedBoardEvent && !visibleRows().some(row => row.id === selected)) choose(visibleRows()[0]?.id || null); list(); };
   $("previous").onclick = () => next(-1); $("next").onclick = () => next(1);
   $("new").onclick = () => {
     if (saving) return;
@@ -942,19 +1182,52 @@ export async function init() {
       label_start_s: window[0], label_end_s: window[1], outcome: "background", trick: "",
       status: "suggested", note: "", edited: true};
     rows.push(row); drafts.set(row.id, row); choose(row.id); changed();
-    status("Background range started. Watch the stretch, press O at its end, then Save label. You do not need a label for each onset.");
+    status("Background range started. Watch the stretch, press O at its end (or G to fill to the next event), then Save label.");
+  };
+  $("fill-gap").onclick = () => {
+    const pair = selection(); if (!pair || saving || !isBackground(pair)) return;
+    const start = Number($("label-start").value);
+    const end = fillBackgroundGapEnd(start, duration, labelContext.coverage, reviewed, attemptEvents);
+    if (end === null) { status("No unlabeled gap available after this start time.", true); return; }
+    updateAttempt("label_end_s", end);
+    status(`Extended background range to ${format(end)} (before the next label or model attempt). Watch and verify before saving.`);
+  };
+  $("apply-model-hint").onclick = () => {
+    const pair = selection(); if (!pair || saving || pair.label_id || isBackground(pair)) return;
+    const hint = matchModelHint(pair, attemptEvents);
+    if (!hint || !["landed", "not_landed"].includes(hint.prediction)) return;
+    const outcome = hint.prediction === "landed" ? "make" : "bail";
+    $("outcome").value = outcome;
+    pair.outcome = outcome;
+    if (!($("trick").value || "").trim() && hint.trick_prediction && trickFamilyDefault[hint.trick_prediction]) {
+      $("trick").value = trickFamilyDefault[hint.trick_prediction];
+      pair.trick = $("trick").value;
+    }
+    pair.edited = true; changed(); setEditor(); list(); draw();
+    status(`Applied model hint (${outcome}). Confirm in the video and press S to save.`);
+  };
+  $("label-board-event").onclick = () => {
+    if (saving || !selectedBoardEvent || !labelContext.available) return;
+    const ev = selectedBoardEvent;
+    const start = clamp(Number.isFinite(ev.estimated_pop_s) ? ev.estimated_pop_s : ev.observed_s - .25, 0, Math.max(0, duration - .2));
+    const end = clamp(Number.isFinite(ev.estimated_contact_s) && ev.estimated_contact_s > start + .02 ? ev.estimated_contact_s : start + .35, start + .05, duration);
+    stashDraft();
+    const row = {
+      id: `manual-${crypto.randomUUID()}`, start_s: start, end_s: end, sources: ["model"],
+      attempt_score: ev.score, status: "suggested", note: "", edited: true,
+      ...(ev.prediction ? {model_prediction: ev.prediction} : {}),
+      ...(Number.isFinite(ev.landed_score) ? {model_landed_score: ev.landed_score} : {}),
+      ...(ev.trick_prediction ? {model_trick: ev.trick_prediction} : {}),
+      ...(Number.isFinite(ev.trick_confidence) ? {model_trick_confidence: ev.trick_confidence} : {}),
+    };
+    rows.push(row); drafts.set(row.id, row); choose(row.id); changed();
   };
   $("open-overlap").onclick = () => {
     const pair = selection(), other = pair && overlappingLabels(pair, windowFor(pair), reviewed)[0];
-    if (other) { $("pending-only").checked = false; choose(other.id); }
+    if (other) { $("pending-only").checked = false; $("disagreements-only").checked = false; choose(other.id); }
   };
-  $("audition").onclick = () => {
-    if (saving) return;
-    const pair = selection(); if (!pair && !selectedBoardEvent) return;
-    const window = selectedBoardEvent ? eventWindow(selectedBoardEvent) : windowFor(pair);
-    audition = {start: window?.[0] ?? Math.max(0, pair.start_s - 1), end: window?.[1] ?? Math.min(duration, pair.end_s + 2)};
-    seek(audition.start); play();
-  };
+  $("audition").onclick = () => { if (!saving) startAudition(); };
+  $("replay").onclick = () => { if (!saving) startAudition(); };
   $("save").onclick = () => savePair("label");
   $("background").onclick = () => savePair("label", "background");
   $("reject").onclick = () => savePair("skip");
@@ -962,8 +1235,12 @@ export async function init() {
     const pair = selection(); if (!pair) return;
     pair[id] = $(id).value; pair.edited = true; changed();
     if (id === "outcome") setEditor();
+    else if (id === "trick") renderTrickChips(pair, null);
     list(); draw();
   };
+  $("trick").addEventListener?.("keydown", event => {
+    if (event.key === "Enter" || event.key === "Escape") { event.preventDefault(); $("trick").blur?.(); }
+  });
   function updateAttempt(key, value) {
     const pair = selection(); if (!pair || saving) return;
     const start = key === "label_start_s" ? value : Number($("label-start").value);
@@ -1032,7 +1309,8 @@ export async function init() {
     }
     const outcomes = {"1": "make", "2": "bail", "3": "fall", "4": "unknown", "0": "background"};
     if (outcomes[key]) { event.preventDefault(); savePair("label", outcomes[key]); return; }
-    const action = {" ": video.paused ? "audition" : "play", arrowleft: "back", arrowright: "forward", i: "label-mark-start", o: "label-mark-end", n: "next", p: "previous", s: "save", x: "reject"}[key];
+    if (key === "t" && !$("trick").disabled) { event.preventDefault(); $("trick").focus?.(); $("trick").select?.(); return; }
+    const action = {" ": video.paused ? "audition" : "play", r: "replay", h: "half-speed", b: "new-background", m: "new", g: "fill-gap", arrowleft: "back", arrowright: "forward", i: "label-mark-start", o: "label-mark-end", n: "next", p: "previous", s: "save", x: "reject"}[key];
     if (action) { event.preventDefault(); $(action).click(); }
   });
   window.addEventListener("beforeunload", event => { if (dirty) { event.preventDefault(); event.returnValue = ""; } });

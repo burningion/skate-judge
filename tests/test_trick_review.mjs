@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {readFile} from "node:fs/promises";
-import {alignmentDescription, attemptEventTimeline, attemptFilterTimeline, attemptWindow, backgroundWindow, boardEventTimeline, groupAttemptEvents, init, jumpEventTimeline, mergeReviews, motionTimeline, nearestFrame, needsReview, nextPending, overlappingLabels, proposeCandidates, proposePairs, requireCurrentServer, screenAttemptCandidates, screenAudioCandidates, stepFrame, validInterval} from "../viz/trick_review.mjs";
+import {alignmentDescription, attemptEventTimeline, attemptFilterTimeline, attemptWindow, backgroundWindow, boardEventTimeline, fillBackgroundGapEnd, formatModelHint, groupAttemptEvents, init, isModelDisagreement, jumpEventTimeline, mergeReviews, motionTimeline, nearestFrame, needsReview, nextPending, overlappingLabels, proposeCandidates, proposeModelCandidates, proposePairs, requireCurrentServer, screenAttemptCandidates, screenAudioCandidates, stepFrame, validInterval} from "../viz/trick_review.mjs";
 import {evaluateClips} from "../viz/evaluate_candidates.mjs";
 
 const opts = {threshold: .65, min_gap: .18, max_gap: .9};
@@ -1074,4 +1074,97 @@ test("UI frame buttons step through native video frames independently of playbac
   get("back").click();
   assert.ok(Math.abs(get("video").currentTime - 1001 / 120000) < .00001);
   assert.match(get("video-rate").textContent, /119\.88 fps/);
+});
+
+function v2AttemptFixture() {
+  return {
+    availability: "ready", threshold: .5, model_name: "iPhone live model", model_sha256: "v2model",
+    pipeline_version: "live-pipeline-v2", scored_center_ranges_s: [[1, 19]],
+    events: [
+      {time_s: 3.0, window_start_s: 2.0, window_end_s: 4.0, score: .92,
+        estimated_pop_s: 2.7, estimated_contact_s: 3.1, landed_score: .96,
+        prediction: "landed", trick_prediction: "flip", trick_confidence: .98},
+      {time_s: 11.0, window_start_s: 10.0, window_end_s: 12.0, score: .84,
+        estimated_pop_s: 10.7, estimated_contact_s: 11.05, landed_score: .08,
+        prediction: "not_landed", trick_prediction: "shuv_180", trick_confidence: .87},
+    ],
+  };
+}
+
+test("v2 model_attempts defaults automatically, uses causal pop/contact without audio, and shows unverified hints", async t => {
+  const {get, calls} = await controller(t, {onsets: [], sensor: {attempts: v2AttemptFixture()}});
+  assert.equal(get("candidate-mode").value, "model_attempts");
+  assert.equal(get("candidates").children.length, 2);
+  assert.equal(get("start").value, "2.700");
+  assert.equal(get("end").value, "3.100");
+  assert.equal(get("outcome").value, "", "model hints must never auto-populate saved outcome");
+  assert.equal(get("model-hint").hidden, false);
+  assert.match(get("model-hint-text").textContent, /flip 98%.*landed \(0\.96\)/);
+  assert.equal(get("apply-model-hint").hidden, false);
+  assert.equal(calls.length, 0);
+  // Apply hint populates draft fields without saving
+  get("apply-model-hint").click();
+  assert.equal(get("outcome").value, "make");
+  assert.equal(get("trick").value, "kickflip");
+  assert.equal(calls.length, 0, "applying a hint still requires explicit human save");
+  await get("save").click();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].interval.sources, ["model"]);
+  assert.equal(calls[0].settings.candidate_mode, "model_attempts");
+});
+
+test("model disagreements are highlighted and filterable, and session summary tracks outcomes", async t => {
+  const intervals = [
+    {id: "m1", label_id: "l1", status: "labeled", start_s: 2.7, end_s: 3.1,
+      label_start_s: 1.7, label_end_s: 5.1, trick: "kickflip", outcome: "bail"},
+    {id: "m2", label_id: "l2", status: "labeled", start_s: 10.7, end_s: 11.05,
+      label_start_s: 9.7, label_end_s: 13.05, trick: "backside 180", outcome: "bail"},
+  ];
+  const {get} = await controller(t, {intervals, onsets: [], sensor: {attempts: v2AttemptFixture()}});
+  assert.equal(get("session-summary").hidden, false);
+  assert.match(get("session-summary").textContent, /0 make · 2 bail\/fall · 1 model disagreement/);
+  assert.match(get("model-hint-text").textContent, /Model disagreed.*landed/);
+  get("disagreements-only").checked = true; get("disagreements-only").onchange();
+  assert.equal(get("candidates").children.length, 1);
+  assert.match(get("candidates").children[0].children[1].textContent, /model disagreed/);
+});
+
+test("UX helpers: trick chips, auto-play next, half-speed toggle, gap filler, and board-event promotion", async t => {
+  const {get, key, calls} = await controller(t, {onsets: [], sensor: {attempts: v2AttemptFixture()}});
+  assert.equal(get("trick-chips").hidden, false);
+  const chip = get("trick-chips").children.find(b => b.textContent === "ollie");
+  assert.ok(chip);
+  chip.click();
+  assert.equal(get("trick").value, "ollie");
+
+  // Half-speed shortcut toggles 0.5x <-> 1x
+  key("h");
+  assert.equal(get("speed").value, "0.5");
+  key("h");
+  assert.equal(get("speed").value, "1");
+
+  // Auto-play next starts playback after saving
+  get("auto-play").checked = true;
+  key("1");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  assert.equal(get("start").value, "10.700");
+  assert.equal(get("video").paused, false, "auto-play plays the next candidate automatically");
+
+  // Background range + fill gap stops before the next model attempt
+  get("video").currentTime = 5.5;
+  key("b");
+  assert.equal(get("outcome").value, "background");
+  assert.equal(get("fill-gap").hidden, false);
+  key("g");
+  assert.ok(Number(get("label-end").value) <= 9.91 && Number(get("label-end").value) >= 9.8,
+    `expected fill-gap end near 9.9s before 10.7s pop, got ${get("label-end").value}`);
+
+  // Pure helper checks
+  assert.equal(formatModelHint({model_trick: "ollie", model_trick_confidence: .95, model_prediction: "landed", model_landed_score: .99}), "ollie 95% · landed (0.99)");
+  assert.equal(isModelDisagreement({label_id: "x", outcome: "make"}, [{observed_s: 3, estimated_contact_s: 3, score: .9, prediction: "not_landed"}]), false);
+  assert.equal(isModelDisagreement({label_id: "x", outcome: "make", label_start_s: 2, label_end_s: 4}, [{observed_s: 3, estimated_contact_s: 3, score: .9, prediction: "not_landed"}]), true);
+  assert.equal(fillBackgroundGapEnd(1, 20, [0, 20], [{label_id: "s", label_start_s: 6}], []), 6);
+  const direct = proposeModelCandidates(attemptFilterTimeline(v2AttemptFixture(), {scale: 1, offset_s: 0}, 0, 20), .9, 20);
+  assert.deepEqual(direct.map(r => r.attempt_filter), ["supported", "suppressed"]);
 });

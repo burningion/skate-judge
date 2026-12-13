@@ -34,8 +34,17 @@
   .settings { display: grid; gap: 12px; margin: 14px 0; } .gap { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .gap input, .gap select { width: 100%; min-width: 0; } .badge { font-size: 11px; color: #c9f887; padding: 3px 7px; border: 1px solid #607644; border-radius: 5px; }
   #candidates { max-height: 300px; overflow-y: auto; display: grid; gap: 5px; margin: 12px 0; }
-  .candidate { text-align: left; display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+  .candidate { text-align: left; display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; border-left: 3px solid transparent; }
   .candidate[aria-pressed=true] { background: #38523d; border-color: #c9f887; } .candidate.rejected { opacity: .55; }
+  .candidate.hint-landed { border-left-color: #7ee081; } .candidate.hint-not-landed { border-left-color: #ff9c7a; }
+  .candidate.disagreed { border-left-color: #ffd166; }
+  .model-hint { border: 1px solid #3c5950; border-radius: 7px; padding: 8px 10px; margin: 8px 0; background: #13211e; font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .model-hint.landed { border-color: #4f7c52; } .model-hint.not-landed { border-color: #845242; } .model-hint.disagreed { border-color: #b58d3d; background: #262217; }
+  .model-hint button { padding: 4px 8px; font-size: 12px; }
+  .trick-chips { display: flex; gap: 5px; flex-wrap: wrap; margin: 6px 0 8px; }
+  .trick-chips button { padding: 3px 8px; font-size: 12px; border-radius: 999px; background: #1c2f2c; border-color: #3f5750; }
+  .trick-chips button[aria-pressed=true] { background: #38523d; border-color: #c9f887; color: #e9f8d5; }
+  #session-summary { font-size: 12px; color: #a5b8b3; margin: 4px 0 8px; }
   .editor { border-top: 1px solid #354946; padding-top: 14px; } .editor .row { margin: 10px 0; }
   #activity-field { margin-top: 10px; } #activity-field select { display: block; width: 100%; margin: 4px 0; }
   #status { min-height: 24px; overflow-wrap: anywhere; } #status[data-error=true],.warning { color: #ffbf92; }
@@ -120,7 +129,7 @@
       <div class="row between"><h2>Review queue</h2><span id="count" class="badge">Analyzing</span></div>
       <p class="help muted">Review real attempts first. Skip duplicate suggestions. For rolling, pushing, or waiting, label one watched background range across as many sounds as needed.</p>
       <details><summary>Candidate detection settings</summary><div class="settings">
-        <label>Candidate sources<select id="candidate-mode"><option value="audio">Audio only</option><option value="audio_attempts">Audio filtered by attempt model</option><option value="audio_filtered">Audio filtered by motion (experimental)</option><option value="audio_motion">Audio + extra motion candidates (experimental)</option></select></label>
+        <label>Candidate sources<select id="candidate-mode"><option value="audio" selected>Audio only</option><option value="model_attempts">Live model v2 candidates (recommended)</option><option value="audio_attempts">Audio filtered by attempt model</option><option value="audio_filtered">Audio filtered by motion (experimental)</option><option value="audio_motion">Audio + extra motion candidates (experimental)</option></select></label>
         <label>Onset threshold <output id="threshold-value">0.65</output><input id="threshold" type="range" min="0.1" max="2" step="0.05" value="0.65"></label>
         <label id="motion-threshold-field" hidden>Motion threshold <output id="motion-threshold-value">0.65</output><input id="motion-threshold" type="range" min="0.1" max="2" step="0.05" value="0.65"></label>
         <div id="filter-controls" hidden>
@@ -135,20 +144,26 @@
       </details>
       <p id="motion-status" class="help muted"></p>
       <p id="progress" class="help"></p>
-      <label class="help"><input id="pending-only" type="checkbox"> Show only remaining</label>
-      <div class="row"><button id="previous" type="button">← Previous</button><button id="next" type="button">Next →</button><button id="new" type="button">+ Missed attempt</button></div>
-      <div class="row"><button id="new-background" type="button">+ Background range at playhead</button></div>
-      <p class="help muted">Start a range, watch it, set the finish with O, then save. Untouched suggestions inside a saved range disappear; unreviewed time stays unlabeled.</p>
+      <p id="session-summary" class="help muted" hidden></p>
+      <div class="row">
+        <label class="help"><input id="pending-only" type="checkbox"> Show only remaining</label>
+        <label class="help"><input id="disagreements-only" type="checkbox"> Only model disagreements</label>
+      </div>
+      <div class="row"><button id="previous" type="button">← Previous</button><button id="next" type="button">Next →</button><button id="new" type="button" title="Shortcut: M">+ Missed attempt [M]</button></div>
+      <div class="row"><button id="new-background" type="button" title="Shortcut: B">+ Background range [B]</button><button id="fill-gap" type="button" title="Extend background range to next label or candidate [G]" hidden>Fill gap → next [G]</button></div>
+      <p class="help muted">Start a range, watch it, set the finish with O (or G to fill to the next event), then save. Untouched suggestions inside a saved range disappear; unreviewed time stays unlabeled.</p>
       <div class="editor">
         <div class="row between"><h2 id="selected-title">Select a pair</h2><span id="pair-duration" class="muted"></span></div>
-        <div class="row"><button id="audition" type="button" disabled>Play attempt [Space]</button><label><input id="loop" type="checkbox"> Loop</label></div>
-        <div class="gap"><label>Trick<input id="trick" type="text" maxlength="200" placeholder="e.g. ollie" list="trick-names" disabled></label><label>Outcome<select id="outcome" disabled><option value="">Choose outcome…</option><option value="make">Make [1]</option><option value="bail">Bail / stepped off [2]</option><option value="fall">Fall [3]</option><option value="unknown">Unknown [4]</option><option value="background">Not a trick [0]</option></select></label></div>
-        <datalist id="trick-names"><option value="ollie"><option value="kickflip"><option value="heelflip"><option value="shuvit"><option value="pop shuvit"><option value="180"></datalist>
+        <div id="model-hint" class="model-hint" hidden><span id="model-hint-text"></span><button id="apply-model-hint" type="button" hidden>Apply hint</button><button id="label-board-event" type="button" hidden>Label this event</button></div>
+        <div class="row"><button id="audition" type="button" disabled>Play attempt [Space]</button><button id="replay" type="button" title="Replay from start [R]" disabled>Replay [R]</button><button id="half-speed" type="button" title="Toggle 0.5x playback [H]">½× [H]</button><label><input id="loop" type="checkbox"> Loop</label></div>
+        <div class="gap"><label>Trick [T]<input id="trick" type="text" maxlength="200" placeholder="e.g. kickflip" list="trick-names" disabled></label><label>Outcome<select id="outcome" disabled><option value="">Choose outcome…</option><option value="make">Make [1]</option><option value="bail">Bail / stepped off [2]</option><option value="fall">Fall [3]</option><option value="unknown">Unknown [4]</option><option value="background">Not a trick [0]</option></select></label></div>
+        <div id="trick-chips" class="trick-chips" aria-label="Quick trick presets"></div>
+        <datalist id="trick-names"><option value="kickflip"><option value="ollie"><option value="backside 180"><option value="fs 180"><option value="pop shuvit"><option value="front shuv"><option value="heelflip"><option value="360 flip"><option value="fakie flip"><option value="nollie flip"><option value="360 shuv"><option value="half cab"><option value="fakie bigspin"><option value="bs 180"><option value="fs shuv"></datalist>
         <label id="activity-field" hidden>Background activity<select id="activity" disabled><option value="">Unspecified</option><option value="rolling">Rolling</option><option value="pushing">Pushing</option><option value="carrying">Carrying</option><option value="waiting">Waiting / stationary</option><option value="handling">Board handling / pickup / drop</option><option value="mixed">Mixed activities</option><option value="other">Other</option></select><small>Choose what you watched. Use separate ranges for distinct activities, or Mixed for a stretch containing several.</small></label>
         <p id="candidate-evidence" class="help muted"></p>
         <div id="window-conflict" class="conflict" hidden><p id="window-conflict-text" class="help warning"></p><button id="open-overlap" type="button">Open overlapping saved label</button></div>
         <div class="row"><button id="save" class="primary" type="button" disabled>Save label [S]</button><button id="background" type="button" disabled>Not a trick [0]</button></div>
-        <div class="row"><label><input id="auto-next" type="checkbox" checked> Advance after saving</label><button id="reject" type="button" disabled>Skip suggestion [X]</button></div>
+        <div class="row"><label><input id="auto-next" type="checkbox" checked> Advance after saving</label><label><input id="auto-play" type="checkbox"> Auto-play next</label><button id="reject" type="button" disabled>Skip suggestion [X]</button></div>
         <p class="help muted">Not a trick labels the entire selected range as background: check that it contains no attempt. Skip dismisses a suggestion without a label.</p>
         <p id="status" role="status" aria-live="polite">Loading audio features…</p>
         <details id="pop-markers"><summary>Refine pop/contact markers</summary>
@@ -165,7 +180,7 @@
         <p class="help muted">Saved labels go to the session’s labels.jsonl, aligned with samples.csv. Reopening this page restores them. Unreviewed suggestions stay unlabeled.</p>
       </div>
       <details open><summary>Suggestions and saved labels</summary><div id="candidates" aria-label="Candidate intervals"></div></details>
-      <details class="help"><summary>Timing &amp; shortcuts</summary><p>Space: play attempt/pause · ←/→: previous/next recorded frame · I/O: set attempt start/finish · N/P: next/previous · 1/2/3/4: save make/bail/fall/unknown · 0: save background · S: save selected outcome · X: skip. Shortcuts apply outside text fields and controls. Frame steps use recorded presentation timestamps, including variable frame intervals. Playback speed does not change label or sync timestamps.</p><p>Audio analysis uses 32 ms windows every 10 ms. Sound travel and microphone processing can shift an impact relative to its visible contact. Check the video before treating a boundary as exact.</p><p id="timing"></p></details>
+      <details class="help"><summary>Timing &amp; shortcuts</summary><p>Space: play attempt/pause · R: replay from start · H: toggle ½× speed · ←/→: previous/next recorded frame · I/O: set attempt start/finish · G: fill background gap to next event · B: new background range · M: missed attempt · T: edit trick · N/P: next/previous · 1/2/3/4: save make/bail/fall/unknown · 0: save background · S: save selected outcome · X: skip. Shortcuts apply outside text fields and controls. Frame steps use recorded presentation timestamps, including variable frame intervals. Playback speed does not change label or sync timestamps.</p><p>Audio analysis uses 32 ms windows every 10 ms. Sound travel and microphone processing can shift an impact relative to its visible contact. Check the video before treating a boundary as exact.</p><p id="timing"></p></details>
     </aside>
   </div>
 </main>

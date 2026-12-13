@@ -114,6 +114,21 @@ class LearnedAttemptReviewTests(unittest.TestCase):
         self.samples.unlink()
         self.assertIn("samples.csv", self.scan()["message"])
 
+    def test_v2_model_populates_pipeline_version_and_validate_review_accepts_model_attempts(self):
+        bundled = Path("ios/SkateJudgeCore/Sources/SkateJudgeCore/Resources/live_model.json")
+        if not bundled.is_file():
+            self.skipTest("bundled live_model.json not present")
+        validated = validate_review(dict(
+            intervals=[dict(id="model-1.0-1.4", start_s=1.0, end_s=1.4, status="reviewed", note="")],
+            settings=dict(threshold=0.65, min_gap=0.18, max_gap=0.9, offset=0.0, scale=1.0,
+                          candidate_mode="model_attempts", motion_threshold=0.65,
+                          filter_threshold=0.4, attempt_threshold=0.5, show_filtered=False),
+        ), 20.0)
+        self.assertEqual(validated["settings"]["candidate_mode"], "model_attempts")
+        res = attempt_context(self.session, bundled, self.session / "v2_attempts.json")
+        self.assertEqual(res["availability"], "ready")
+        self.assertEqual(res.get("pipeline_version"), "live-pipeline-v2")
+
 
 @unittest.skipUnless(HAS_SCIENCE, "motion detection requires numpy/scipy")
 class MotionFeatureTests(unittest.TestCase):

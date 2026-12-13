@@ -324,7 +324,7 @@ def attempt_context(session, model_path, cache_path):
     try:
         from learning import attempts
 
-        identity = dict(schema=2, detector=attempts.VERSION,
+        identity = dict(schema=3, detector=attempts.VERSION,
                         model_sha256=attempts.landing.sha256(model_path),
                         samples_sha256=attempts.landing.sha256(samples_path))
         with file_lock(cache_path.with_suffix(".lock")):
@@ -459,7 +459,7 @@ def validate_review(value, duration):
             raise ValueError(f"Invalid {key}.")
     if settings["min_gap"] >= settings["max_gap"]:
         raise ValueError("Minimum gap must be less than maximum gap.")
-    if settings.get("candidate_mode", "audio") not in ("audio", "audio_motion", "audio_filtered", "audio_attempts"):
+    if settings.get("candidate_mode", "audio") not in ("audio", "audio_motion", "audio_filtered", "audio_attempts", "model_attempts"):
         raise ValueError("Invalid candidate mode.")
     if not finite_number(settings.get("motion_threshold", .65)) or not .1 <= settings.get("motion_threshold", .65) <= 2:
         raise ValueError("Invalid motion threshold.")
@@ -550,10 +550,11 @@ def make_server(directory, media, data, port):
         clean = {key: pair[key] for key in ("id", "start_s", "end_s", "status")}
         clean["note"] = pair.get("note", "")
         sources = pair.get("sources", [])
-        if not isinstance(sources, list) or any(not isinstance(s, str) or s not in ("audio", "accel", "gyro") for s in sources):
+        if not isinstance(sources, list) or any(not isinstance(s, str) or s not in ("audio", "accel", "gyro", "model") for s in sources):
             raise ValueError("Invalid suggestion sources.")
         if sources:
-            clean.update(sources=list(dict.fromkeys(sources)), candidate_algorithm="audio-imu-pairs-v1")
+            clean.update(sources=list(dict.fromkeys(sources)),
+                         candidate_algorithm="live-pipeline-v2" if "model" in sources else "audio-imu-pairs-v1")
         if decision == "skip":
             if existing and existing.get("label_id"):
                 raise ValueError("This interval already has a label. Correct its outcome or boundaries and save it again.")
